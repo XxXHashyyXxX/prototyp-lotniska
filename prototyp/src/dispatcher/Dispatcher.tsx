@@ -45,22 +45,41 @@ type Dialog =
   | { type: 'call'; ack: number; worker: string }
   | { type: 'glossary' }
   | { type: 'publish' }
-  | { type: 'report' }
+  | { type: 'report'; id: number }
   | null;
 
 export interface DispatcherProps {
-  task: 0 | 1 | 2 | 3;
   tourSeen: boolean;
   onTourSeen: () => void;
   onExit: () => void;
 }
 
+export interface Report {
+  id: number;
+  title: string;
+  time: number;
+  who: string;
+  category: string;
+  transcript: string;
+  reply?: string;
+  closed?: boolean;
+  history?: number; // decyzja, którą warto cofnąć
+}
+
 let ackSeq = 10;
 let decSeq = 100;
+let repSeq = 10;
 
-function setup(task: number) {
-  let plan = basePlan();
-  let clock = 9 * 60 + 12;
+/** Stan początkowy dnia: 08:50, plan bez opóźnień — zdarzenia pojawiają się później same. */
+function setup() {
+  const plan = basePlan().map((f) =>
+    f.id === 'LO3921'
+      ? { ...f, start: f.origStart!, end: f.origEnd!, delay: undefined, origStart: undefined, origEnd: undefined }
+      : f.id === 'PS0841'
+      ? { ...f, ac: 'Boeing 737-800', acShort: 'B738', cat: 'C' as const, span: 35.8, prevAc: undefined }
+      : f,
+  );
+  const clock = 8 * 60 + 50;
   const acks: AckGroup[] = [
     {
       id: 1,
@@ -77,48 +96,28 @@ function setup(task: number) {
     { id: 2, time: 8 * 60 + 5, text: 'W6 1101: przydzielono stanowisko 2', author: 'A. Nowak', status: 'published', ops: [{ id: 'W61101', stand: [null, '2'] }] },
     { id: 3, time: 7 * 60 + 40, text: 'Wyłączono stanowisko 4 (awaria GPU od 09:40)', author: 'J. Zieliński', status: 'published', ops: [] },
   ];
-  if (task === 2) {
-    clock = 8 * 60 + 52;
-    plan = plan.map((f) =>
-      f.id === 'LO3921'
-        ? { ...f, start: f.origStart!, end: f.origEnd!, delay: undefined, origStart: undefined, origEnd: undefined }
-        : f.id === 'PS0841'
-        ? { ...f, ac: 'Boeing 737-800', acShort: 'B738', cat: 'C', span: 35.8, prevAc: undefined }
-        : f,
-    );
-  }
-  if (task === 3) {
-    clock = 10 * 60 + 45;
-    plan = moveFlight(plan, 'LO3923', '16');
-    plan = moveFlight(plan, 'PS0841', '7');
-    plan = setGate(plan, 'LO3921', 2);
-    decisions.unshift(
-      { id: 4, time: 9 * 60 + 14, text: 'LO 3923: stanowisko 12 → 16, bramka 5 → 8', author: 'A. Nowak', status: 'published', ops: [{ id: 'LO3923', stand: ['12', '16'], gate: [5, 8] }] },
-      { id: 5, time: 9 * 60 + 20, text: 'PS 0841: stanowisko 14 → 7', author: 'A. Nowak', status: 'published', ops: [{ id: 'PS0841', stand: ['14', '7'] }] },
-      { id: 6, time: 10 * 60 + 31, text: 'LO 3921: bramka 5 → 2', author: 'A. Nowak', status: 'published', acks: 2, ops: [{ id: 'LO3921', gate: [5, 2] }] },
-    );
-    decisions.sort((a, b) => b.time - a.time);
-    acks.unshift({
-      id: 2,
-      title: 'Bramka 5 → 2 (LO 3921)',
-      sentAt: 10 * 60 + 31,
-      workers: fById(plan, 'LO3921').workers.map((w, i) => ({ ...w, ok: true, at: 10 * 60 + 31 + i })),
-    });
-  }
-  return { plan, clock, acks, decisions };
+  const reports: Report[] = [
+    {
+      id: 1,
+      title: 'St. 4: awaria zasilacza GPU',
+      time: 8 * 60 + 40,
+      who: 'M. Wiśniewski, obsługa płyty, zespół B',
+      category: 'Awaria sprzętu',
+      transcript: 'GPU na czwórce nie odpala, potrzebny drugi.',
+    },
+  ];
+  return { plan, clock, acks, decisions, reports };
 }
 
-export default function Dispatcher({ task, tourSeen, onTourSeen, onExit }: DispatcherProps) {
-  const init = useMemo(() => setup(task), [task]);
+export default function Dispatcher({ tourSeen, onTourSeen, onExit }: DispatcherProps) {
+  const init = useMemo(() => setup(), []);
   const [plan, setPlan] = useState<Plan>(init.plan);
   const [published, setPublished] = useState<Plan>(init.plan);
   const [decisions, setDecisions] = useState<Decision[]>(init.decisions);
   const [acks, setAcks] = useState<AckGroup[]>(init.acks);
   const [undo, setUndo] = useState<{ label: string; plan: Plan }[]>([]);
   const [redo, setRedo] = useState<{ label: string; plan: Plan }[]>([]);
-  const [status, setStatus] = useState<{ text: string; undoable: 'undo' | 'redo' | null } | null>(
-    task === 3 ? { text: 'Ostatnia decyzja (10:31): LO 3921 bramka 5 → 2', undoable: 'undo' } : null,
-  );
+  const [status, setStatus] = useState<{ text: string; undoable: 'undo' | 'redo' | null } | null>(null);
   const [trial, setTrial] = useState<Trial | null>(null);
   const [trialView, setTrialView] = useState<'before' | 'after' | 'both'>('after');
   const [tab, setTab] = useState<'stand' | 'gate' | 'list'>('stand');
@@ -136,8 +135,7 @@ export default function Dispatcher({ task, tourSeen, onTourSeen, onExit }: Dispa
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [menu, setMenu] = useState<string | null>(null);
   const [clock, setClock] = useState(init.clock);
-  const [reportOpen, setReportOpen] = useState(true);
-  const [replies, setReplies] = useState<string | null>(null);
+  const [reports, setReports] = useState<Report[]>(init.reports);
   const [trialHelpOpen, setTrialHelpOpen] = useState(true);
   const { toasts, push } = useToasts();
   const scale = useFitScale(WIN_W, WIN_H + 60, 6, 1.4);
@@ -158,27 +156,97 @@ export default function Dispatcher({ task, tourSeen, onTourSeen, onExit }: Dispa
     return () => clearInterval(i);
   }, []);
 
-  // zadanie 2: podmiana samolotu PS 0841 chwilę po rozpoczęciu
-  const [swapDone, setSwapDone] = useState(task !== 2);
+  // ---------------- symulacja zdarzeń dnia ----------------
+  // Zdarzenia przychodzą same, po kolei: opóźnienie LO 3921 → podmiana samolotu PS 0841 →
+  // zmiana bramki przez drugiego dyspozytora → zgłoszenie awarii czytnika przy bramce 2.
+  // Kolejne zdarzenie czeka, aż poprzednie zostanie obsłużone (albo minie ok. 2 min),
+  // i nigdy nie przerywa otwartego okna ani zmiany próbnej.
+  const [stage, setStage] = useState(0);
+  const lastEvent = useRef(Date.now());
+  const forceNext = useRef(false);
+  const colleagueDec = useRef<number | null>(null);
+  const stubbornUsed = useRef(false);
+  const sim = useRef({ plan, published, trial, dialog, tour, unpublished: 0, handled: false, clock });
+  sim.current = {
+    plan,
+    published,
+    trial,
+    dialog,
+    tour,
+    unpublished: unpublished.length,
+    clock,
+    handled:
+      stage === 1
+        ? !delayConflicts.length && !unpublished.length
+        : stage === 2
+        ? !liveConflicts.some((c) => c.flights.includes('PS0841')) && !unpublished.length
+        : true,
+  };
   useEffect(() => {
-    if (swapDone || tour !== null) return;
-    const t = window.setTimeout(() => {
-      const upd = (p: Plan) =>
-        p.map((f) => (f.id === 'PS0841' ? { ...f, ac: 'Boeing 767-300', acShort: 'B767', cat: 'D' as const, span: 47.6, prevAc: 'Boeing 737-800' } : f));
-      setPlan(upd);
-      setPublished(upd);
-      setSwapDone(true);
-      setClock(8 * 60 + 55);
-      push('Przewoźnik zmienił typ samolotu dla lotu PS 0841 (B737 → B767).', 'warn');
-    }, 1800);
-    return () => clearTimeout(t);
-  }, [swapDone, tour]);
+    const i = window.setInterval(() => {
+      const s = sim.current;
+      if (s.tour !== null || s.trial || s.dialog) return;
+      const since = (Date.now() - lastEvent.current) / 1000;
+      const ready = forceNext.current || (stage === 0 ? since > 4 : stage === 3 ? since > 15 : (s.handled && since > 12) || since > 120);
+      if (!ready || stage >= 4) return;
+      forceNext.current = false;
+      lastEvent.current = Date.now();
+      if (stage === 0) {
+        const upd = (p: Plan) => p.map((f) => (f.id === 'LO3921' ? { ...f, delay: 40, origStart: f.start, origEnd: f.end, start: f.start + 40, end: f.end + 40 } : f));
+        setPlan(upd);
+        setPublished(upd);
+        setBanner(null);
+        push('Komunikat przewoźnika LOT: LO 3921 z Frankfurtu opóźniony o 40 min.', 'warn');
+      } else if (stage === 1) {
+        const upd = (p: Plan) =>
+          p.map((f) => (f.id === 'PS0841' ? { ...f, ac: 'Boeing 767-300', acShort: 'B767', cat: 'D' as const, span: 47.6, prevAc: 'Boeing 737-800' } : f));
+        setPlan(upd);
+        setPublished(upd);
+        setBanner(null);
+        push('Komunikat przewoźnika: PS 0841 poleci innym samolotem (B737 → B767).', 'warn');
+      } else if (stage === 2) {
+        const f = fById(s.plan, 'LO3921');
+        const to = f.gate === 2 ? 3 : 2;
+        const upd = (p: Plan) => setGate(p, 'LO3921', to);
+        setPlan(upd);
+        setPublished(upd);
+        const id = decSeq++;
+        const ack = ackSeq++;
+        colleagueDec.current = id;
+        setDecisions((d) => [
+          { id, time: s.clock, text: `LO 3921: bramka ${f.gate} → ${to}`, author: 'J. Zieliński', status: 'published', acks: ack, ops: [{ id: 'LO3921', gate: [f.gate, to] }] },
+          ...d,
+        ]);
+        setAcks((a) => [{ id: ack, title: `Bramka ${f.gate} → ${to} (LO 3921)`, sentAt: s.clock, workers: f.workers.map((w) => ({ ...w, ok: false })) }, ...a]);
+        push(`J. Zieliński (dyspozytor, terminal) opublikował zmianę: LO 3921 bramka ${f.gate} → ${to}.`, 'info');
+      } else if (stage === 3) {
+        const g = fById(s.plan, 'LO3921').gate;
+        const id = repSeq++;
+        setReports((r) => [
+          {
+            id,
+            title: `Bramka ${g}: nie działa czytnik kart pokładowych`,
+            time: s.clock,
+            who: 'J. Kowalski, obsługa bramki',
+            category: 'Awaria sprzętu',
+            transcript: `Czytnik na bramce ${g} nie czyta kart, a o 10:20 mamy boarding LO 3921 do Frankfurtu. Technik mówi, że do 11:00 nie da rady.`,
+            history: colleagueDec.current ?? undefined,
+          },
+          ...r,
+        ]);
+        push(`Nowe zgłoszenie od pracownika: bramka ${g} — nie działa czytnik kart pokładowych.`, 'warn');
+      }
+      setStage((x) => x + 1);
+    }, 1000);
+    return () => clearInterval(i);
+  }, [stage]);
 
   // automatyczne otwieranie wyjaśnień nowych konfliktów (tryb szkoleniowy)
   const prevIds = useRef<Set<string>>(new Set(liveConflicts.map((c) => c.id)));
   useEffect(() => {
     // tylko konflikty, których jeszcze w tej sesji nie było (cofnięcie nie otwiera okna ponownie)
-    const fresh = liveConflicts.filter((c) => !prevIds.current.has(c.id));
+    // konflikty wynikające z opóźnienia mają własny pasek zdarzenia — tam zaczyna się ich obsługa
+    const fresh = liveConflicts.filter((c) => !prevIds.current.has(c.id) && !c.flights.some((id) => fById(plan, id).delay));
     liveConflicts.forEach((c) => prevIds.current.add(c.id));
     if (fresh.length && training && autoExplain && !dialog && !trial) {
       const ids = liveConflicts.map((c) => c.id);
@@ -364,7 +432,7 @@ export default function Dispatcher({ task, tourSeen, onTourSeen, onExit }: Dispa
     publish(published, np, {
       text: `cofnięto „${d.text}” — ${inv.split(':').slice(1).join(':').trim()}`,
       title: d.ops[0]?.gate ? `Bramka ${d.ops[0].gate[1]} → ${d.ops[0].gate[0]} (${fById(plan, d.ops[0].id).code}, cofn.)` : undefined,
-      stubborn: task === 3 ? 'M. Wiśniewski' : undefined,
+      stubborn: !stubbornUsed.current && d.ops.some((o) => o.id === 'LO3921') ? ((stubbornUsed.current = true), 'M. Wiśniewski') : undefined,
       revertOf: d.id,
     });
   };
@@ -467,7 +535,15 @@ export default function Dispatcher({ task, tourSeen, onTourSeen, onExit }: Dispa
         title: 'Zacznij tutaj',
         text: `Opóźnienie ${delayed!.code} koliduje z kolejnym lotem. Kliknij „Przeplanuj w zmianie próbnej” — sprawdzisz skutki, zanim ktokolwiek zobaczy zmianę.`,
       };
-    else if (liveConflicts.some((c) => !explained.has(c.id))) {
+    else if (reports.some((r) => r.history && !r.closed && fById(plan, 'LO3921').gate !== 5 && !decisions.find((d) => d.id === r.history)?.reverted)) {
+      const r = reports.find((x) => x.history && !x.closed)!;
+      h = {
+        key: 'report-' + r.id,
+        target: `report-open-${r.id}`,
+        title: 'Zgłoszenie od pracownika',
+        text: 'Przy bramce, z której odlatuje LO 3921, nie działa czytnik kart. Otwórz zgłoszenie — stamtąd przejdziesz do historii zmian i cofniesz przeniesienie lotu na tę bramkę.',
+      };
+    } else if (liveConflicts.some((c) => !explained.has(c.id))) {
       const c = liveConflicts.find((x) => !explained.has(x.id))!;
       h = { key: 'explain-' + c.id, target: `explain-${c.id}`, title: 'Nowy konflikt', text: 'Kliknij „Wyjaśnij”, aby zobaczyć, skąd wziął się konflikt i jakie są możliwe rozwiązania.' };
     } else if (unpublished.length)
@@ -495,7 +571,7 @@ export default function Dispatcher({ task, tourSeen, onTourSeen, onExit }: Dispa
     }
     if (h && dismissed.has(h.key)) return null;
     return h;
-  }, [training, tour, dialog, popover, menu, trial, conflicts, baseConflicts, delayConflicts, liveConflicts, explained, unpublished, acks, dismissed, view]);
+  }, [training, tour, dialog, popover, menu, trial, conflicts, baseConflicts, delayConflicts, liveConflicts, explained, unpublished, acks, dismissed, view, reports, decisions, plan]);
 
   // ------------- render pomocnicze -------------
 
@@ -541,12 +617,21 @@ export default function Dispatcher({ task, tourSeen, onTourSeen, onExit }: Dispa
     Komunikacja: [
       { label: 'Wiadomość do pracowników…', act: notAvailable },
       { label: 'Status potwierdzeń', act: () => flash([]) },
-      { label: 'Zgłoszenia od pracowników', act: () => setDialog({ type: 'report' }) },
+      { label: 'Zgłoszenia od pracowników', act: () => reports[0] && setDialog({ type: 'report', id: reports[0].id }) },
       { label: 'Komunikat dla pasażerów…', act: notAvailable },
     ],
     Pomoc: [
       { label: 'Przewodnik po oknie', act: () => setTour(0) },
       { label: 'Słowniczek pojęć', key: 'F1', act: () => setDialog({ type: 'glossary' }) },
+      { sep: true, label: '' },
+      {
+        label: stage >= 4 ? 'Symulacja: wszystkie zdarzenia już wystąpiły' : 'Symulacja: przyspiesz następne zdarzenie',
+        act: () => {
+          if (stage >= 4) return push('Wszystkie zdarzenia symulacji już wystąpiły. „Zmień tryb” → ten sam tryb uruchamia dzień od nowa.');
+          forceNext.current = true;
+          if (trial || dialog) push('Następne zdarzenie pojawi się po zamknięciu zmiany próbnej / okna.');
+        },
+      },
       { label: 'O prototypie', act: () => push('Prototyp komputerowy · System zarządzania lotniskiem · zespół: M. Dolny, B. Haltof, B. Laufer, J. Łodej') },
     ],
   };
@@ -1047,24 +1132,29 @@ export default function Dispatcher({ task, tourSeen, onTourSeen, onExit }: Dispa
                     </div>
                   );
                 })}
-                <h4>Zgłoszenia od pracowników ({reportOpen ? 1 : 0})</h4>
-                {reportOpen ? (
-                  <div className="card">
-                    <b>St. 4: awaria zasilacza GPU · {task === 3 ? '10:12' : '08:40'}</b>
-                    <small>Zgłasza: obsługa płyty, zespół B · notatka głosowa 0:04</small>
-                    {replies && <small className="okline">✓ {replies}</small>}
-                    <div className="row">
-                      <button className="btn sm primary" onClick={() => setDialog({ type: 'report' })}>
-                        Otwórz
-                      </button>
-                      <button className="btn sm" onClick={() => setReportOpen(false)}>
-                        Oznacz jako załatwione
-                      </button>
+                <h4>Zgłoszenia od pracowników ({reports.filter((r) => !r.closed).length})</h4>
+                {reports.filter((r) => !r.closed).length === 0 && <p className="muted small">Brak nowych zgłoszeń.</p>}
+                {reports
+                  .filter((r) => !r.closed)
+                  .map((r) => (
+                    <div key={r.id} className={'card' + (r.reply ? '' : r.id > 1 ? ' pending' : '')} data-target={`report-${r.id}`}>
+                      <b>
+                        {r.title} · {hm(r.time)}
+                      </b>
+                      <small>
+                        Zgłasza: {r.who} · {r.category}
+                      </small>
+                      {r.reply && <small className="okline">✓ Odpowiedź wysłana: „{r.reply}”</small>}
+                      <div className="row">
+                        <button data-target={`report-open-${r.id}`} className="btn sm primary" onClick={() => setDialog({ type: 'report', id: r.id })}>
+                          Otwórz
+                        </button>
+                        <button className="btn sm" onClick={() => setReports((x) => x.map((y) => (y.id === r.id ? { ...y, closed: true } : y)))}>
+                          Oznacz jako załatwione
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <p className="muted small">Brak nowych zgłoszeń.</p>
-                )}
+                  ))}
               </>
             )}
           </div>
@@ -1209,10 +1299,11 @@ export default function Dispatcher({ task, tourSeen, onTourSeen, onExit }: Dispa
         )}
         {dialog?.type === 'report' && (
           <ReportDialog
-            time={task === 3 ? '10:12' : '08:40'}
+            report={reports.find((r) => r.id === dialog.id)!}
             onClose={() => setDialog(null)}
-            onReply={(t) => {
-              setReplies(`Odpowiedź wysłana: „${t}”`);
+            onHistory={(sel) => setDialog({ type: 'history', sel })}
+            onReply={(txt) => {
+              setReports((x) => x.map((y) => (y.id === dialog.id ? { ...y, reply: txt } : y)));
               setDialog(null);
               push('Odpowiedź wysłana do zgłaszającego.', 'ok');
             }}

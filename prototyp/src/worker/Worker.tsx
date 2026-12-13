@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Phone, useTick } from '../ui';
+import { hm } from '../dispatcher/model';
+import Surroundings, { EnvItem } from '../Surroundings';
 
 // Aplikacja pracownika lotniska (telefon / tablet służbowy): ekrany P-A … P-E.
 
@@ -34,11 +36,22 @@ const NEXT: Job[] = [
   { id: 'EK', time: '12:40', code: 'EK 180', route: 'Dubaj', place: 'Bramka 12', sub: 'non-Schengen · 9 min pieszo' },
 ];
 
-export default function Worker({ task }: { task: 0 | 4 | 5 }) {
+export default function Worker() {
   const [screen, setScreen] = useState<Screen>('tasks');
   const [prevScreen, setPrevScreen] = useState<Screen>('tasks');
-  const [gate, setGate] = useState(task === 5 ? 2 : 5);
-  const [change, setChange] = useState<'none' | 'pending' | 'confirmed'>(task === 5 ? 'confirmed' : 'none');
+  const [gate, setGate] = useState(5);
+  const [change, setChange] = useState<'none' | 'pending' | 'confirmed'>('none');
+  const [clock, setClock] = useState(10 * 60);
+  const [times, setTimes] = useState<{ sent?: number; confirmed?: number; read?: number }>({});
+  const [env, setEnv] = useState<EnvItem[]>([
+    { time: 10 * 60, text: 'Jesteś przy bramce 5. Przygotowujesz boarding lotu LO 3921 do Frankfurtu (10:20). Telefon służbowy masz w kieszeni.' },
+  ]);
+  const [stage, setStage] = useState(0);
+  const stageAt = useRef(Date.now());
+  const force = useRef(false);
+  const addEnv = (text: string, c = clockRef.current) => setEnv((e) => [...e, { time: c, text }]);
+  const clockRef = useRef(clock);
+  clockRef.current = clock;
   const [shake, setShake] = useState(false);
   const [lang, setLang] = useState<Lang>('PL');
   const [speaking, setSpeaking] = useState<Lang | null>(null);
@@ -52,23 +65,59 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
   const [voice, setVoice] = useState<'none' | 'rec' | 'done'>('none');
   const [recSec, setRecSec] = useState(0);
   const [invalid, setInvalid] = useState(false);
-  const [report, setReport] = useState<'idle' | 'offline' | 'read'>('idle');
+  const [report, setReport] = useState<'idle' | 'offline' | 'sending' | 'read'>('idle');
   const [playing, setPlaying] = useState(false);
   const [jobPick, setJobPick] = useState(false);
-  const [reportJob, setReportJob] = useState('LO 3921 · Bramka 2 (teraz)');
+  const [reportJob, setReportJob] = useState<string | null>(null);
   const [online, setOnline] = useState(true);
   useTick(500, !!doneJob);
 
-  // zadanie 4: zmiana bramki przychodzi chwilę po starcie
+  // zegar: +1 min co 20 s
   useEffect(() => {
-    if (task !== 4) return;
-    const t = window.setTimeout(() => {
-      setChange('pending');
-      setPrevScreen('tasks');
-      setScreen('change');
-    }, 1600);
-    return () => clearTimeout(t);
-  }, [task]);
+    const i = window.setInterval(() => setClock((c) => c + 1), 20000);
+    return () => clearInterval(i);
+  }, []);
+
+  // ---------- symulacja zdarzeń z otoczenia pracownika ----------
+  // 1) dyspozytor zmienia bramkę lotu (powiadomienie pełnoekranowe),
+  // 2) po potwierdzeniu: przy nowej bramce psuje się czytnik kart pokładowych,
+  // 3) pracownik idzie do rękawu i traci zasięg.
+  const simRef = useRef({ change, screen });
+  simRef.current = { change, screen };
+  useEffect(() => {
+    const i = window.setInterval(() => {
+      const since = (Date.now() - stageAt.current) / 1000;
+      const s = simRef.current;
+      let fire = force.current;
+      if (stage === 0) fire ||= since > 6;
+      else if (stage === 1) fire ||= s.change === 'confirmed' && since > 20 && s.screen !== 'show';
+      else if (stage === 2) fire ||= since > 8;
+      else return;
+      if (stage === 1 && s.change !== 'confirmed') {
+        if (force.current) force.current = false;
+        return;
+      }
+      if (!fire) return;
+      force.current = false;
+      stageAt.current = Date.now();
+      const c = Math.max(clockRef.current, 10 * 60 + 2);
+      if (stage === 0) {
+        setClock(c);
+        setTimes((x) => ({ ...x, sent: c }));
+        setChange('pending');
+        setPrevScreen('tasks');
+        setScreen('change');
+        addEnv('Telefon zawibrował i pokazał powiadomienie na cały ekran.', c);
+      } else if (stage === 1) {
+        addEnv('Przy bramce 2 przestał działać czytnik kart pokładowych — nie czyta żadnej karty. Pasażerowie zaczynają ustawiać się w kolejce.');
+      } else if (stage === 2) {
+        setOnline(false);
+        addEnv('Idziesz sprawdzić wejście do rękawu. W tym miejscu telefon traci zasięg.');
+      }
+      setStage((x) => x + 1);
+    }, 500);
+    return () => clearInterval(i);
+  }, [stage]);
 
   // wibracja powtarzana do skutku przy nowej zmianie
   useEffect(() => {
@@ -92,15 +141,23 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
     return () => clearInterval(i);
   }, [voice]);
 
-  // zgłoszenie bez zasięgu: po chwili wraca sieć i dyspozytor odczytuje zgłoszenie
+  // zgłoszenie: bez zasięgu czeka, aż wróci sieć; potem dyspozytor je odczytuje
   useEffect(() => {
-    if (report !== 'offline') return;
-    const t = window.setTimeout(() => {
-      setOnline(true);
-      setReport('read');
-      setShake(true);
-      window.setTimeout(() => setShake(false), 600);
-    }, 5000);
+    if (report !== 'offline' && report !== 'sending') return;
+    const t = window.setTimeout(
+      () => {
+        if (report === 'offline') {
+          setOnline(true);
+          addEnv('Wracasz do bramki — telefon odzyskał zasięg i sam wysłał zgłoszenie.');
+        }
+        setReport('read');
+        setTimes((x) => ({ ...x, read: clockRef.current }));
+        setShake(true);
+        window.setTimeout(() => setShake(false), 600);
+        addEnv('Telefon krótko zawibrował: dyspozytor odczytał zgłoszenie, technik jest w drodze.');
+      },
+      report === 'offline' ? 7000 : 2500,
+    );
     return () => clearTimeout(t);
   }, [report]);
 
@@ -134,6 +191,7 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
   const confirm = () => {
     setChange('confirmed');
     setGate(2);
+    setTimes((x) => ({ ...x, confirmed: clockRef.current }));
     setScreen('tasks');
   };
 
@@ -142,11 +200,11 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
       setInvalid(true);
       return;
     }
-    setOnline(false);
-    setReport('offline');
+    setReport(online ? 'sending' : 'offline');
   };
 
-  const jobs = [{ id: 'LO', time: '10:20', code: 'LO 3921', route: 'Frankfurt', place: `Bramka ${gate}`, sub: 'boarding 10:20 · za 18 min' }, ...NEXT];
+  const left = 10 * 60 + 20 - clock;
+  const jobs = [{ id: 'LO', time: '10:20', code: 'LO 3921', route: 'Frankfurt', place: `Bramka ${gate}`, sub: `boarding 10:20 · ${left > 0 ? `za ${left} min` : 'trwa'}` }, ...NEXT];
   const now = jobs[currentIdx];
   const rest = jobs.slice(currentIdx + 1);
   const secLeft = doneJob ? Math.max(0, Math.ceil((doneJob.until - Date.now()) / 1000)) : 0;
@@ -186,7 +244,7 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
           <b>Dlaczego?</b>
           <p>Przylot samolotu opóźniony o 40 min, bramka 5 jest zajęta przez inny lot.</p>
         </div>
-        <div className="w-from">Wysłał: dyspozytor A. Nowak · 10:02</div>
+        <div className="w-from">Wysłał: dyspozytor A. Nowak · {hm(times.sent ?? clock)}</div>
         <span style={{ flex: 1 }} />
         <button className="w-confirm" onClick={confirm}>
           POTWIERDZAM
@@ -261,7 +319,7 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
               <tr>
                 <td>Boarding</td>
                 <td>
-                  <b>10:20 (za 18 min)</b>
+                  <b>10:20 {left > 0 ? `(za ${left} min)` : '(trwa)'}</b>
                 </td>
               </tr>
               <tr>
@@ -324,7 +382,7 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
           {change === 'none' && <p className="muted">Brak zmian w Twoich zadaniach.</p>}
           {change !== 'none' && (
             <div className={'w-card ' + (change === 'pending' ? 'pend' : '')}>
-              <small>10:02 · LO 3921 · Frankfurt</small>
+              <small>{hm(times.sent ?? clock)} · LO 3921 · Frankfurt</small>
               <div className="w-big2">Bramka 5 → 2</div>
               <small>Powód: opóźniony przylot samolotu</small>
               {change === 'pending' ? (
@@ -332,7 +390,7 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
                   Otwórz i potwierdź
                 </button>
               ) : (
-                <div className="w-okline">✓ Potwierdzono 10:02</div>
+                <div className="w-okline">✓ Potwierdzono {hm(times.confirmed ?? clock)}</div>
               )}
             </div>
           )}
@@ -352,7 +410,7 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
         <div className="w-scroll w-form">
           <div className="w-q">1. Którego zadania dotyczy?</div>
           <button className="w-sel" onClick={() => setJobPick((v) => !v)}>
-            ✓ {reportJob}
+            ✓ {reportJob ?? `LO 3921 · Bramka ${gate} (teraz)`}
             <span className="muted">{jobPick ? '▴' : 'zmień ▾'}</span>
           </button>
           {jobPick && (
@@ -425,11 +483,30 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
               <p>Zgłoszenie zostanie wysłane automatycznie, gdy wróci sieć. Możesz schować telefon — damy znać wibracją.</p>
               <button onClick={() => go('tasks')}>Wróć do zadań</button>
             </div>
+          ) : report === 'sending' ? (
+            <div className="w-sent">
+              <b>✓ Wysłano do dyspozytora</b>
+              <p>Czekamy, aż je odczyta — damy znać wibracją.</p>
+              <button onClick={() => go('tasks')}>Wróć do zadań</button>
+            </div>
           ) : report === 'read' ? (
             <div className="w-sent">
-              <b>✓ Zgłoszenie odczytane przez dyspozytora (10:04)</b>
+              <b>✓ Zgłoszenie odczytane przez dyspozytora ({hm(times.read ?? clock)})</b>
               <p>Technik w drodze.</p>
               <button onClick={() => go('tasks')}>Wróć do zadań</button>
+              <button
+                style={{ marginTop: 6 }}
+                onClick={() => {
+                  setReport('idle');
+                  setCat(null);
+                  setNote('');
+                  setVoice('none');
+                  setInvalid(false);
+                  setReportJob(null);
+                }}
+              >
+                Nowe zgłoszenie
+              </button>
             </div>
           ) : (
             <>
@@ -447,15 +524,17 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
     // P-A: moje zadania
     const top =
       report === 'read' ? (
-        <div className="w-top ok">✓ Zgłoszenie odczytane przez dyspozytora (10:04). Technik w drodze.</div>
+        <div className="w-top ok">✓ Zgłoszenie odczytane przez dyspozytora ({hm(times.read ?? clock)}). Technik w drodze.</div>
       ) : report === 'offline' ? (
         <div className="w-top warn">⏳ Zgłoszenie czeka na zasięg — wyślemy je automatycznie.</div>
+      ) : report === 'sending' ? (
+        <div className="w-top calm">Zgłoszenie wysłane — czeka na odczytanie przez dyspozytora…</div>
       ) : change === 'pending' ? (
         <button className="w-top warn" onClick={() => go('change')}>
           ! Zmiana czeka na potwierdzenie — dotknij
         </button>
-      ) : change === 'confirmed' && task === 4 ? (
-        <div className="w-top ok">✓ Potwierdzono 10:02: bramka 5 → 2</div>
+      ) : change === 'confirmed' ? (
+        <div className="w-top ok">✓ Potwierdzono {hm(times.confirmed ?? clock)}: bramka 5 → 2</div>
       ) : (
         <div className="w-top calm">Brak zmian do potwierdzenia ✓</div>
       );
@@ -549,8 +628,16 @@ export default function Worker({ task }: { task: 0 | 4 | 5 }) {
   }
 
   return (
-    <Phone shake={shake} net={online ? 'LTE' : 'brak sieci'} theme={screen === 'call' ? 'dark' : screen === 'change' ? 'orange' : undefined}>
-      {body}
-    </Phone>
+    <div className="mode-wrap">
+      <Phone time={hm(clock)} shake={shake} net={online ? 'LTE' : 'brak sieci'} theme={screen === 'call' ? 'dark' : screen === 'change' ? 'orange' : undefined}>
+        {body}
+      </Phone>
+      <Surroundings
+        role="Jan Kowalski — pracownik obsługi bramki"
+        items={env}
+        canForce={stage < 3 && !(stage === 1 && change !== 'confirmed')}
+        onForce={() => (force.current = true)}
+      />
+    </div>
   );
 }

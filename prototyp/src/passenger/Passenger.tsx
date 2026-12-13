@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Phone } from '../ui';
+import { hm } from '../dispatcher/model';
+import Surroundings, { EnvItem } from '../Surroundings';
 
 // Aplikacja pasażera: S-C (powiadomienie na ekranie blokady), S-B (Mój lot), S-D (droga do bramki).
 
@@ -12,23 +14,45 @@ export default function Passenger() {
   const [explain, setExplain] = useState(false);
   const [step, setStep] = useState(0);
   const [lang, setLang] = useState<'PL' | 'EN'>('PL');
+  const [clock, setClock] = useState(10 * 60 + 1);
+  const [env, setEnv] = useState<EnvItem[]>([
+    {
+      time: 10 * 60 + 1,
+      text: 'Lecisz LO 3921 do Frankfurtu (odlot 10:50). Przeszłaś już kontrolę bezpieczeństwa i siedzisz w kawiarni w strefie wolnocłowej. Masz jeszcze ochotę kupić prezent. Telefon leży na stoliku, ekran jest zablokowany.',
+    },
+  ]);
+  const fired = useRef(false);
+  const [banner, setBanner] = useState(false);
+  const screenRef = useRef<Screen>('lock');
 
+  // zmiana bramki przychodzi jako powiadomienie po kilku sekundach
+  const fire = () => {
+    if (fired.current) return;
+    fired.current = true;
+    setClock(10 * 60 + 2);
+    setNotif('new');
+    if (screenRef.current !== 'lock') setBanner(true);
+    setShake(true);
+    window.setTimeout(() => setShake(false), 700);
+    setEnv((e) => [...e, { time: 10 * 60 + 2, text: 'Telefon zawibrował na stoliku.' }]);
+  };
   useEffect(() => {
-    const t = window.setTimeout(() => {
-      setNotif('new');
-      setShake(true);
-      window.setTimeout(() => setShake(false), 700);
-    }, 1200);
+    const t = window.setTimeout(fire, 5000);
     return () => clearTimeout(t);
   }, []);
 
+  screenRef.current = screen;
   const en = lang === 'EN';
+  // przed powiadomieniem lot ma jeszcze starą bramkę 5
+  const changed = notif !== 'none';
+  const g = changed ? 2 : 5;
+  const walk = changed ? 7 : 5;
   let body: React.ReactNode;
 
   if (screen === 'lock') {
     body = (
       <div className="p-lock">
-        <div className="p-clock">10:02</div>
+        <div className="p-clock">{hm(clock)}</div>
         <div className="p-date">wtorek, 16 listopada</div>
         {notif === 'new' && (
           <div className="p-notif new">
@@ -76,12 +100,12 @@ export default function Passenger() {
         <div className="p-scroll">
           <div className="p-gatebox">
             <div className="muted">{en ? 'Gate' : 'Bramka'}</div>
-            <div className="p-gate">2</div>
-            <div className="p-changed">{en ? 'CHANGED — previously gate 5' : 'ZMIENIONA — wcześniej bramka 5'}</div>
+            <div className="p-gate">{g}</div>
+            {changed && <div className="p-changed">{en ? 'CHANGED — previously gate 5' : 'ZMIENIONA — wcześniej bramka 5'}</div>}
           </div>
           <div className="p-two">
             <div>
-              <b>18 min</b>
+              <b>{10 * 60 + 20 - clock} min</b>
               <span>
                 {en ? 'until boarding' : 'do wejścia na pokład'}
                 <br />
@@ -89,16 +113,16 @@ export default function Passenger() {
               </span>
             </div>
             <div>
-              <b>ok. 7 min</b>
+              <b>ok. {walk} min</b>
               <span>
-                {en ? 'walk to gate 2' : 'drogi do bramki 2'}
+                {en ? `walk to gate ${g}` : `drogi do bramki ${g}`}
                 <br />
                 {en ? 'from where you are' : 'z miejsca, gdzie jesteś'}
               </span>
             </div>
           </div>
           <div className="p-ok">
-            <b>{en ? 'You have time.' : 'Masz czas.'}</b> {en ? 'Leave at the latest at 10:10.' : 'Wyjdź najpóźniej o 10:10.'}
+            <b>{en ? 'You have time.' : 'Masz czas.'}</b> {en ? `Leave at the latest at ${hm(10 * 60 + 20 - walk - 3)}.` : `Wyjdź najpóźniej o ${hm(10 * 60 + 20 - walk - 3)}.`}
             <small>{en ? 'Includes 3 min buffer.' : 'Z zapasem 3 min na drogę.'}</small>
           </div>
           <button className="p-what" onClick={() => setExplain((v) => !v)}>
@@ -136,8 +160,8 @@ export default function Passenger() {
   } else {
     const steps = [
       ['Idź prosto korytarzem', '1 min'],
-      ['Skręć w prawo za strefą wolnocłową', 'szukaj tabliczek „Bramki 1–4 / Gates 1–4”'],
-      ['Bramka 2 jest po lewej stronie', 'razem ok. 7 min spokojnym krokiem'],
+      g === 2 ? ['Skręć w prawo za strefą wolnocłową', 'szukaj tabliczek „Bramki 1–4 / Gates 1–4”'] : ['Skręć w prawo przed kontrolą bezpieczeństwa', 'szukaj tabliczek „Bramki 5–10 / Gates 5–10”'],
+      [`Bramka ${g} jest po ${g === 2 ? 'lewej' : 'prawej'} stronie`, `razem ok. ${walk} min spokojnym krokiem`],
     ];
     body = (
       <>
@@ -145,11 +169,11 @@ export default function Passenger() {
           <button className="back" onClick={() => setScreen('flight')} aria-label="Wróć">
             ‹
           </button>
-          <h2>Droga do bramki 2</h2>
-          <span className="p-min">7 min</span>
+          <h2>Droga do bramki {g}</h2>
+          <span className="p-min">{walk} min</span>
         </div>
         <div className="p-scroll">
-          <svg className="p-map" viewBox="0 0 340 230" role="img" aria-label="Schemat terminalu z drogą do bramki 2">
+          <svg className="p-map" viewBox="0 0 340 230" role="img" aria-label={`Schemat terminalu z drogą do bramki ${g}`}>
             <rect x="1" y="1" width="338" height="228" rx="8" fill="#f4f4f4" stroke="#cfcfcf" />
             <rect x="14" y="14" width="146" height="76" rx="3" fill="#fff" stroke="#bbb" />
             <text x="20" y="30" fontSize="11" fill="#444">
@@ -159,9 +183,9 @@ export default function Passenger() {
             <text x="186" y="30" fontSize="11" fill="#444">
               Bramki 1–4
             </text>
-            <rect x="232" y="46" width="44" height="26" rx="4" fill="#2b2b2b" />
-            <text x="254" y="64" fontSize="15" fill="#fff" fontWeight="700" textAnchor="middle">
-              2
+            <rect x="232" y={g === 2 ? 46 : 172} width="44" height="26" rx="4" fill="#2b2b2b" />
+            <text x="254" y={g === 2 ? 64 : 190} fontSize="15" fill="#fff" fontWeight="700" textAnchor="middle">
+              {g}
             </text>
             <rect x="14" y="140" width="146" height="76" rx="3" fill="#fff" stroke="#bbb" />
             <text x="20" y="156" fontSize="11" fill="#444">
@@ -171,7 +195,7 @@ export default function Passenger() {
             <text x="186" y="156" fontSize="11" fill="#444">
               Bramki 5–10
             </text>
-            <path d="M88 124 V112 H254 V74" fill="none" stroke="#2f6fe4" strokeWidth="3.5" strokeDasharray="8 6" />
+            <path d={g === 2 ? 'M88 124 V112 H254 V74' : 'M88 124 V128 H254 V170'} fill="none" stroke="#2f6fe4" strokeWidth="3.5" strokeDasharray="8 6" />
             <circle cx="88" cy="124" r="9" fill="#2f6fe4" />
             <circle cx="88" cy="124" r="15" fill="#2f6fe4" opacity=".2">
               <animate attributeName="r" values="10;18;10" dur="2s" repeatCount="indefinite" />
@@ -205,8 +229,29 @@ export default function Passenger() {
   }
 
   return (
-    <Phone net="5G" battery="64%" shake={shake} theme={screen === 'lock' ? 'lock' : undefined}>
-      {body}
-    </Phone>
+    <div className="mode-wrap">
+      <Phone time={hm(clock)} net="5G" battery="64%" shake={shake} theme={screen === 'lock' ? 'lock' : undefined}>
+        {body}
+        {banner && screen !== 'lock' && (
+          <div className="p-banner">
+            <b>Zmiana bramki: LO 3921 → bramka 2 (była 5)</b>
+            <span>Do wejścia na pokład {10 * 60 + 20 - clock} min, dojście ok. 7 min.</span>
+            <div>
+              <button
+                className="primary"
+                onClick={() => {
+                  setBanner(false);
+                  setScreen('route');
+                }}
+              >
+                Pokaż drogę
+              </button>
+              <button onClick={() => setBanner(false)}>OK</button>
+            </div>
+          </div>
+        )}
+      </Phone>
+      <Surroundings role="Pasażerka — lecisz rzadko, aplikacja lotniska jest zainstalowana" items={env} canForce={notif === 'none'} onForce={fire} />
+    </div>
   );
 }

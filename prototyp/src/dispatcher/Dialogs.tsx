@@ -375,8 +375,18 @@ export function PublishDialog({ from, to, onClose, onPublish }: { from: Plan; to
 
 // ---------------- zgłoszenie od pracownika ----------------
 
-export function ReportDialog({ time, onClose, onReply }: { time: string; onClose: () => void; onReply: (t: string) => void }) {
-  const [txt, setTxt] = useState('Drugi GPU w drodze, będzie za 10 min.');
+export function ReportDialog({
+  report,
+  onClose,
+  onReply,
+  onHistory,
+}: {
+  report: { title: string; time: number; who: string; category: string; transcript: string; history?: number; reply?: string };
+  onClose: () => void;
+  onReply: (t: string) => void;
+  onHistory: (sel: number) => void;
+}) {
+  const [txt, setTxt] = useState(report.reply ?? (report.history ? 'Przyjąłem, wracamy z LO 3921 na bramkę 5. Potwierdź na telefonie.' : 'Drugi GPU w drodze, będzie za 10 min.'));
   const [play, setPlay] = useState(false);
   useEffect(() => {
     if (!play) return;
@@ -385,11 +395,16 @@ export function ReportDialog({ time, onClose, onReply }: { time: string; onClose
   }, [play]);
   return (
     <Modal
-      title={`Zgłoszenie: St. 4 — awaria zasilacza GPU · ${time}`}
+      title={`Zgłoszenie: ${report.title} · ${hm(report.time)}`}
       onClose={onClose}
-      width={560}
+      width={600}
       footer={
         <>
+          {report.history && (
+            <button className="btn" style={{ marginRight: 'auto' }} onClick={() => onHistory(report.history!)}>
+              Otwórz historię zmian tego lotu
+            </button>
+          )}
           <button className="btn" onClick={onClose}>
             Zamknij
           </button>
@@ -400,15 +415,22 @@ export function ReportDialog({ time, onClose, onReply }: { time: string; onClose
       }
     >
       <p>
-        <b>Zgłasza:</b> M. Wiśniewski, obsługa płyty, zespół B · kategoria: <b>Awaria sprzętu</b>
+        <b>Zgłasza:</b> {report.who} · kategoria: <b>{report.category}</b>
       </p>
       <p>
         <button className="btn sm" onClick={() => setPlay(true)}>
           {play ? '■ Odtwarzam…' : '▶ Odsłuchaj notatkę głosową (0:04)'}
         </button>{' '}
-        <span className="muted small">Transkrypcja: „GPU na czwórce nie odpala, potrzebny drugi.”</span>
+        <span className="muted small">Transkrypcja: „{report.transcript}”</span>
       </p>
-      <label className="small">Odpowiedź (pracownik dostanie ją jako krótką wibrację i komunikat):</label>
+      {report.history && (
+        <div className="infobox">
+          <p>Lot LO 3921 trafił na tę bramkę decyzją z historii zmian. Cofnięcie tej decyzji przywróci poprzednią bramkę i automatycznie powiadomi pracowników.</p>
+        </div>
+      )}
+      <label className="small" style={{ display: 'block', marginTop: 10 }}>
+        Odpowiedź (pracownik dostanie ją jako krótką wibrację i komunikat):
+      </label>
       <textarea className="ta" value={txt} onChange={(e) => setTxt(e.target.value)} />
     </Modal>
   );

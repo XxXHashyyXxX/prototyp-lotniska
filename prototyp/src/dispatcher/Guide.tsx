@@ -48,7 +48,7 @@ const H = 880;
 function bubblePos(r: Rect, bw: number, place?: 'below' | 'above' | 'left' | 'right') {
   let p = place;
   if (!p) {
-    if (r.top + r.height + 140 < H) p = 'below';
+    if (r.top + r.height + 214 < H) p = 'below';
     else p = 'above';
     if (r.left + r.width + bw + 30 > W && r.height > 200) p = 'left';
   }
@@ -64,7 +64,7 @@ function bubblePos(r: Rect, bw: number, place?: 'below' | 'above' | 'left' | 'ri
     top = r.top + 10;
   }
   left = Math.min(Math.max(10, left), W - bw - 10);
-  if (p !== 'above') top = Math.min(Math.max(10, top), H - 250);
+  if (p === 'left' || p === 'right') top = Math.min(Math.max(10, top), H - 250);
   return { left, top, p };
 }
 
